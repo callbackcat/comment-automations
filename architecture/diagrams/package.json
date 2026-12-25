@@ -1,0 +1,11 @@
+{
+  "name": "architecture-diagrams",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "draw": "node draw.mjs"
+  },
+  "dependencies": {
+    "ascii-magic-art": "1.1.0"
+  }
+}

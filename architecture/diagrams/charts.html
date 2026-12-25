@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Comment automation: architecture charts</title>
+<style>body{margin:0;background:#0d1117;color:#e6edf3;font-family:"Cascadia Mono",Consolas,Menlo,"DejaVu Sans Mono",monospace}
+section{padding:24px 28px}h2{font-size:15px;font-weight:600;margin:0 0 14px}pre{margin:0;font:13px/1.25 "Cascadia Mono",Consolas,Menlo,"DejaVu Sans Mono",monospace;overflow-x:auto}i{font-style:normal}.c0{color:#e6edf3}.c1{color:#8b949e}.c2{color:#484f58}.c3{color:#79c0ff}.c4{color:#7ee787}.c5{color:#ff7b72}.c6{color:#ffa657}.c7{color:#d2a8ff}.c8{color:#ffffff}</style></head>
+<body>
+<section id="1-components"><h2>Components</h2><pre>                                                                                                                
+<i class="c7">╭──────────────────────╮              </i><i class="c3">╭────────────────────────────────╮                </i><i class="c6">╔══════════════════════╗</i>
+<i class="c7">│ </i><i class="c8">Instagram            </i><i class="c7">│              </i><i class="c3">│ </i><i class="c8">Webhook ingress      </i><i class="c3">«process» │                </i><i class="c6">║ </i><i class="c8">Postgres             </i><i class="c6">║</i>
+<i class="c7">│ </i><i class="c1">«external»           </i><i class="c7">│              </i><i class="c3">│ </i><i class="c1">check signature                </i><i class="c3">│                </i><i class="c6">║ </i><i class="c1">state and queues     </i><i class="c6">║</i>
+<i class="c7">│                      │  </i><i class="c0">webhooks    </i><i class="c3">│ </i><i class="c1">save events                    </i><i class="c3">│  </i><i class="c0">INSERT        </i><i class="c6">║                      ║</i>
+<i class="c7">│ </i><i class="c0">comments             </i><i class="c7">│─────────────▶</i><i class="c3">│ </i><i class="c1">return 200 in under 5 s        </i><i class="c3">│───────────────▶</i><i class="c6">║  </i><i class="c8">events              </i><i class="c6">║</i>
+<i class="c7">│ </i><i class="c0">messages             </i><i class="c7">│              </i><i class="c3">╰────────────────────────────────╯                </i><i class="c6">║  </i><i class="c1">queue: incoming     </i><i class="c6">║</i>
+<i class="c7">│ </i><i class="c0">our own DMs (echoes) </i><i class="c7">│                                                                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │                                                                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">╭────────────────────────────────╮                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c8">Worker               </i><i class="c3">«process» │                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">╭────────────────────────────╮ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">│ </i><i class="c8">Router                     </i><i class="c4">│ </i><i class="c3">│ </i><i class="c0">short locked   </i><i class="c6">║  </i><i class="c8">contacts            </i><i class="c6">║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">│ </i><i class="c1">start or resume a run      </i><i class="c4">│◀────────────────▶</i><i class="c6">║  </i><i class="c1">one lock per person </i><i class="c6">║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">╰────────────────────────────╯ </i><i class="c3">│ </i><i class="c0">transactions   </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">╭────────────────────────────╮ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">│ </i><i class="c8">Sweeper                    </i><i class="c4">│ </i><i class="c3">│                </i><i class="c6">║  </i><i class="c8">runs                </i><i class="c6">║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">│ </i><i class="c1">deadlines, uncertain sends </i><i class="c4">│◀────────────────▶</i><i class="c6">║  </i><i class="c1">timer: wait_until   </i><i class="c6">║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">╰────────────────────────────╯ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">╭────────────────────────────╮ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">│ </i><i class="c8">Sender                     </i><i class="c4">│ </i><i class="c3">│                </i><i class="c6">║  </i><i class="c8">sends               </i><i class="c6">║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">│ </i><i class="c1">recheck, pace, then send   </i><i class="c4">│◀────────────────▶</i><i class="c6">║  </i><i class="c1">queue: outgoing     </i><i class="c6">║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">╰────────────────────────────╯ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│               </i><i class="c4">│                </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│               </i><i class="c4">│  </i><i class="c0">after commit  </i><i class="c3">│                </i><i class="c6">║  </i><i class="c8">account_limits      </i><i class="c6">║</i>
+<i class="c7">│                      │              </i><i class="c3">│               </i><i class="c4">▼                </i><i class="c3">│                </i><i class="c6">║  </i><i class="c1">pace and pause      </i><i class="c6">║</i>
+<i class="c7">│ </i><i class="c0">private replies      </i><i class="c7">│              </i><i class="c3">│ </i><i class="c4">╭────────────────────────────╮ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│ </i><i class="c0">DMs                  </i><i class="c7">│  </i><i class="c0">HTTPS       </i><i class="c3">│ </i><i class="c4">│ </i><i class="c8">Platform adapter           </i><i class="c4">│ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│ </i><i class="c0">comment replies      </i><i class="c7">│</i><i class="c4">◀───────────────│ </i><i class="c1">result: sent, rejected,    </i><i class="c4">│ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">│ </i><i class="c1">retry later or unknown     </i><i class="c4">│ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">│                      │              </i><i class="c3">│ </i><i class="c4">╰────────────────────────────╯ </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">╰──────────────────────╯              </i><i class="c3">╰────────────────────────────────╯                </i><i class="c6">║                      ║</i>
+                                                                                        <i class="c6">║                      ║</i>
+                                                                                        <i class="c6">║  </i><i class="c8">automations         </i><i class="c6">║</i>
+                                                                                        <i class="c6">║  </i><i class="c1">on or off, priority </i><i class="c6">║</i>
+<i class="c7">╭──────────────────────╮              </i><i class="c3">╭────────────────────────────────╮                </i><i class="c6">║                      ║</i>
+<i class="c7">│ </i><i class="c8">Customer     </i><i class="c7">«actor» │              </i><i class="c3">│ </i><i class="c8">Automation API  </i><i class="c3">«existing app» │  </i><i class="c0">versions      </i><i class="c6">║  </i><i class="c8">automation_versions </i><i class="c6">║</i>
+<i class="c7">│ </i><i class="c1">builds automations   </i><i class="c7">│─────────────▶</i><i class="c3">│ </i><i class="c1">create, publish, disable       </i><i class="c3">│───────────────▶</i><i class="c6">║  </i><i class="c1">never edited        </i><i class="c6">║</i>
+<i class="c7">│ </i><i class="c1">reads the run log    </i><i class="c7">│              </i><i class="c3">│ </i><i class="c1">stop all, run log              </i><i class="c3">│                </i><i class="c6">║                      ║</i>
+<i class="c7">╰──────────────────────╯              </i><i class="c3">╰────────────────────────────────╯                </i><i class="c6">╚══════════════════════╝</i>
+                                                                                                                
+<i class="c6">Rule: no database lock is ever held while Instagram is being called.                                            </i></pre></section>
+<section id="2-data-model"><h2>Data model</h2><pre>                                                                                                                
+<i class="c3">╭────────────────────────────╮           ╭────────────────────────────╮           ╭────────────────────────────╮</i>
+<i class="c3">│ </i><i class="c8">automations                </i><i class="c3">│           │ </i><i class="c8">runs                 </i><i class="c6">timer </i><i class="c3">│           │ </i><i class="c8">events               </i><i class="c6">queue </i><i class="c3">│</i>
+<i class="c3">├────────────────────────────┤           ├────────────────────────────┤           ├────────────────────────────┤</i>
+<i class="c3">│ </i><i class="c6">PK </i><i class="c0">id                      </i><i class="c3">│           │ </i><i class="c6">PK </i><i class="c0">id                      </i><i class="c3">│           │ </i><i class="c6">PK </i><i class="c0">id                      </i><i class="c3">│</i>
+<i class="c3">│ </i><i class="c7">FK </i><i class="c0">account_id              </i><i class="c3">│         </i><i class="c1">* </i><i class="c3">│ </i><i class="c7">FK </i><i class="c0">automation_id           </i><i class="c3">│           │    </i><i class="c0">account_id              </i><i class="c3">│</i>
+<i class="c3">│    </i><i class="c0">status                  </i><i class="c3">│     </i><i class="c1">╭─────</i><i class="c3">│ </i><i class="c7">FK </i><i class="c0">version_id              </i><i class="c3">│ </i><i class="c1">0..1    1 </i><i class="c3">│    </i><i class="c0">platform_user_id        </i><i class="c3">│</i>
+<i class="c3">│ </i><i class="c7">FK </i><i class="c0">live_version_id         </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">│ </i><i class="c7">FK </i><i class="c0">contact_id     nullable </i><i class="c3">│</i><i class="c1">───────────</i><i class="c3">│    </i><i class="c0">kind                    </i><i class="c3">│</i>
+<i class="c3">│    </i><i class="c0">priority                </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">│ </i><i class="c7">FK </i><i class="c0">trigger_event_id        </i><i class="c3">│           │    </i><i class="c0">platform_event_id       </i><i class="c3">│</i>
+<i class="c3">╰────────────────────────────╯     </i><i class="c1">│     </i><i class="c3">│    </i><i class="c0">post_id                 </i><i class="c3">│           │    </i><i class="c0">payload   jsonb         </i><i class="c3">│</i>
+               <i class="c1">│ 1                 │     </i><i class="c3">│    </i><i class="c0">status                  </i><i class="c3">│           │    </i><i class="c0">occurred_at             </i><i class="c3">│</i>
+               <i class="c1">│                   │     </i><i class="c3">│    </i><i class="c0">step_index              </i><i class="c3">│           │    </i><i class="c0">next_attempt_at         </i><i class="c3">│</i>
+               <i class="c1">│                   │     </i><i class="c3">│    </i><i class="c0">context   jsonb         </i><i class="c3">│ </i><i class="c1">*         </i><i class="c3">│    </i><i class="c0">attempts                </i><i class="c3">│</i>
+               <i class="c1">│ *                 │     </i><i class="c3">│    </i><i class="c0">invalid_answers         </i><i class="c3">│</i><i class="c1">─────╮     </i><i class="c3">│    </i><i class="c0">processed_at            </i><i class="c3">│</i>
+<i class="c3">╭────────────────────────────╮     </i><i class="c1">│     </i><i class="c3">│    </i><i class="c0">wait_until              </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">│    </i><i class="c0">outcome                 </i><i class="c3">│</i>
+<i class="c3">│ </i><i class="c8">automation_versions        </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">│    </i><i class="c0">finish_reason           </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">├────────────────────────────┤</i>
+<i class="c3">├────────────────────────────┤     </i><i class="c1">│     </i><i class="c3">├────────────────────────────┤     </i><i class="c1">│     </i><i class="c3">│ </i><i class="c4">unique account, kind,      </i><i class="c3">│</i>
+<i class="c3">│ </i><i class="c6">PK </i><i class="c0">id                      </i><i class="c3">│ </i><i class="c1">1   │     </i><i class="c3">│ </i><i class="c4">unique trigger_event_id    </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">│        </i><i class="c4">platform_event_id   </i><i class="c3">│</i>
+<i class="c3">│ </i><i class="c7">FK </i><i class="c0">automation_id           </i><i class="c3">│</i><i class="c1">─────╯     </i><i class="c3">│ </i><i class="c4">unique contact_id if live  </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">╰────────────────────────────╯</i>
+<i class="c3">│    </i><i class="c0">version                 </i><i class="c3">│           ╰────────────────────────────╯     </i><i class="c1">│                                   </i>
+<i class="c3">│    </i><i class="c0">trigger   jsonb         </i><i class="c3">│                          </i><i class="c1">│ 1                 │                                   </i>
+<i class="c3">│    </i><i class="c0">steps     jsonb         </i><i class="c3">│                          </i><i class="c1">│                   │                                   </i>
+<i class="c3">├────────────────────────────┤                          </i><i class="c1">│ *                 │                                   </i>
+<i class="c3">│ </i><i class="c4">unique automation, version </i><i class="c3">│           ╭────────────────────────────╮     </i><i class="c1">│                                   </i>
+<i class="c3">╰────────────────────────────╯           │ </i><i class="c8">sends                </i><i class="c6">queue </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">╭────────────────────────────╮</i>
+                                         <i class="c3">├────────────────────────────┤     </i><i class="c1">│     </i><i class="c3">│ </i><i class="c8">contacts              </i><i class="c6">lock </i><i class="c3">│</i>
+                                         <i class="c3">│ </i><i class="c6">PK </i><i class="c0">id                      </i><i class="c3">│     </i><i class="c1">│     </i><i class="c3">├────────────────────────────┤</i>
+                                         <i class="c3">│ </i><i class="c7">FK </i><i class="c0">run_id                  </i><i class="c3">│     </i><i class="c1">│ 0..1</i><i class="c3">│ </i><i class="c6">PK </i><i class="c0">id                      </i><i class="c3">│</i>
+                                         <i class="c3">│    </i><i class="c0">step_index              </i><i class="c3">│     </i><i class="c1">╰─────</i><i class="c3">│    </i><i class="c0">account_id              </i><i class="c3">│</i>
+                                         <i class="c3">│    </i><i class="c0">attempt                 </i><i class="c3">│           │    </i><i class="c0">platform_user_id        </i><i class="c3">│</i>
+<i class="c3">╭────────────────────────────╮           │    </i><i class="c0">kind                    </i><i class="c3">│           │    </i><i class="c0">last_inbound_at         </i><i class="c3">│</i>
+<i class="c3">│ </i><i class="c8">account_limits             </i><i class="c3">│           │    </i><i class="c0">payload   jsonb         </i><i class="c3">│           │    </i><i class="c0">opted_out_at            </i><i class="c3">│</i>
+<i class="c3">├────────────────────────────┤           │    </i><i class="c0">status                  </i><i class="c3">│           ├────────────────────────────┤</i>
+<i class="c3">│ </i><i class="c6">PK </i><i class="c0">account_id              </i><i class="c3">│           │    </i><i class="c0">send_after              </i><i class="c3">│           │ </i><i class="c4">unique account,            </i><i class="c3">│</i>
+<i class="c3">│    </i><i class="c0">next_private_reply_at   </i><i class="c3">│           │    </i><i class="c0">expires_at              </i><i class="c3">│           │        </i><i class="c4">platform_user_id    </i><i class="c3">│</i>
+<i class="c3">│    </i><i class="c0">next_lookup_at          </i><i class="c3">│           │    </i><i class="c0">started_at              </i><i class="c3">│           ╰────────────────────────────╯</i>
+<i class="c3">│    </i><i class="c0">paused_until            </i><i class="c3">│           │    </i><i class="c0">platform_message_id     </i><i class="c3">│                                         </i>
+<i class="c3">│    </i><i class="c0">paused_reason           </i><i class="c3">│           │    </i><i class="c0">error_code              </i><i class="c3">│                                         </i>
+<i class="c3">╰────────────────────────────╯           ├────────────────────────────┤           </i><i class="c1">account_id points at the      </i>
+                                         <i class="c3">│ </i><i class="c4">unique run, step, attempt  </i><i class="c3">│           </i><i class="c1">product's existing accounts   </i>
+<i class="c4">live = active or waiting                 </i><i class="c3">╰────────────────────────────╯                                         </i>
+<i class="c1">nullable = some ad comments                                                                                     </i>
+           <i class="c1">arrive without an ID                                                                                 </i>
+                                                                                                                
+                                                                                                                
+                                                                                                                </pre></section>
+<section id="3-states"><h2>Run and send states</h2><pre><i class="c6">RUN: one person going through one automation                                                                    </i>
+                                                                             <i class="c0">invalid answer: ask again          </i>
+                                                                                <i class="c1">╭───────────────╮               </i>
+                                                                                <i class="c1">│               ▼               </i>
+<i class="c1">trigger   </i><i class="c3">╭────────────────────────────────────╮  </i><i class="c0">question sent     </i><i class="c6">╭──────────────────────────────────────╮    </i>
+          <i class="c3">│                                    │</i><i class="c1">───────────────────▶</i><i class="c6">│                                      │    </i>
+<i class="c8">● </i><i class="c1">───────▶</i><i class="c3">│               </i><i class="c8">active               </i><i class="c3">│                    </i><i class="c6">│               </i><i class="c8">waiting                </i><i class="c6">│    </i>
+          <i class="c3">│                                    │</i><i class="c1">◀───────────────────</i><i class="c6">│                                      │    </i>
+          <i class="c3">╰────────────────────────────────────╯  </i><i class="c0">valid answer      </i><i class="c6">╰──────────────────────────────────────╯    </i>
+              <i class="c1">│               │             │                           │         │                   │         </i>
+              <i class="c1">│               │             │                           │         │                   │         </i>
+              <i class="c1">│               │             │ </i><i class="c0">stop all, opted out       </i><i class="c1">│         │                   │         </i>
+              <i class="c1">│               │             │                           │         │                   │         </i>
+              <i class="c1">│ </i><i class="c0">send refused, </i><i class="c1">│             ╰────────╮      ╭───────────╯         │ </i><i class="c0">deadline, or      </i><i class="c1">│         </i>
+ <i class="c0">last step    </i><i class="c1">│ </i><i class="c0">too late, or  </i><i class="c1">│                      │      │                     │ </i><i class="c0">3 invalid         </i><i class="c1">│ </i><i class="c0">newer   </i>
+ <i class="c0">sent         </i><i class="c1">│ </i><i class="c0">unconfirmed   </i><i class="c1">│                      │      │                     │ </i><i class="c0">answers           </i><i class="c1">│ </i><i class="c0">trigger </i>
+              <i class="c1">│               │                      │      │                     │                   │         </i>
+              <i class="c1">▼               ▼                      ▼      ▼                     ▼                   ▼         </i>
+<i class="c4">╔════════════════╗     </i><i class="c5">╔════════════════╗      </i><i class="c1">╔════════════════╗     ╔════════════════╗      ╔════════════════╗</i>
+<i class="c4">║   </i><i class="c8">completed    </i><i class="c4">║     </i><i class="c5">║     </i><i class="c8">failed     </i><i class="c5">║      </i><i class="c1">║   </i><i class="c8">cancelled    </i><i class="c1">║     ║   </i><i class="c8">unanswered   </i><i class="c1">║      ║   </i><i class="c8">superseded   </i><i class="c1">║</i>
+<i class="c4">╚════════════════╝     </i><i class="c5">╚════════════════╝      </i><i class="c1">╚════════════════╝     ╚════════════════╝      ╚════════════════╝</i>
+                                                                                                                
+                                                                                                                
+<i class="c2">────────────────────────────────────────────────────────────────────────────────────────────────────────────────</i>
+                                                                                                                
+<i class="c6">SEND: one message going out                                                                                     </i>
+                                                                                                                
+                         <i class="c0">rate limited: surely not sent                         ID back  </i><i class="c4">╔════════════════╗      </i>
+                   <i class="c1">╭─────────────────────────────────────╮                   ╭─────────▶</i><i class="c4">║      </i><i class="c8">sent      </i><i class="c4">║</i><i class="c7">◀───╮ </i>
+                   <i class="c1">│                                     │                   │          </i><i class="c4">╚════════════════╝    </i><i class="c7">│ </i>
+                   <i class="c1">▼                            </i><i class="c6">╭────────────────╮           </i><i class="c1">│                                </i><i class="c7">│ </i>
+          <i class="c3">╭────────────────╮ </i><i class="c0">commit, then call  </i><i class="c6">│                │</i><i class="c1">───────────╯                                </i><i class="c7">│ </i>
+<i class="c8">● </i><i class="c1">───────▶</i><i class="c3">│     </i><i class="c8">queued     </i><i class="c3">│</i><i class="c1">───────────────────▶</i><i class="c6">│    </i><i class="c8">sending     </i><i class="c6">│                                            </i><i class="c7">│ </i>
+          <i class="c3">╰────────────────╯                    </i><i class="c6">│                │</i><i class="c1">───────────╮ </i><i class="c0">refused  </i><i class="c5">╔════════════════╗    </i><i class="c7">│ </i>
+                   <i class="c1">│                            </i><i class="c6">╰────────────────╯           </i><i class="c1">╰─────────▶</i><i class="c5">║    </i><i class="c8">rejected    </i><i class="c5">║    </i><i class="c7">│ </i>
+                   <i class="c1">│                                     │                              </i><i class="c5">╚════════════════╝    </i><i class="c7">│ </i>
+                   <i class="c1">│ </i><i class="c0">no longer needed                    </i><i class="c1">│                                                    </i><i class="c7">│ </i>
+                   <i class="c1">│ </i><i class="c0">or window closed                    </i><i class="c1">│                                                    </i><i class="c7">│ </i>
+                   <i class="c1">│                                     │                                  </i><i class="c0">echo or lookup    </i><i class="c7">│ </i>
+                   <i class="c1">│                                     │                                  </i><i class="c0">finds the message </i><i class="c7">│ </i>
+                   <i class="c1">▼                                     │  </i><i class="c0">crash, timeout or                                 </i><i class="c7">│ </i>
+          <i class="c1">╔════════════════╗                             │  </i><i class="c0">unclear error               </i><i class="c7">╭────────────────╮    │ </i>
+          <i class="c1">║   </i><i class="c8">cancelled    </i><i class="c1">║                             ╰─────────────────────────────▶</i><i class="c7">│    </i><i class="c8">unknown     </i><i class="c7">│────╯ </i>
+          <i class="c1">╚════════════════╝                                                            </i><i class="c7">╰────────────────╯      </i>
+                                                                                                                
+                                                                                                                
+<i class="c6">Rule: unknown never goes back to queued. A resend is a new row, allowed once, for the link only.                </i></pre></section>
+<section id="4-pricing-sequence"><h2>Sequence: the "pricing" example</h2><pre>   <i class="c7">╭───────────╮               </i><i class="c3">╭─────────╮              </i><i class="c6">╭──────────╮                               </i><i class="c4">╭────────╮   </i>
+   <i class="c7">│ </i><i class="c8">Instagram </i><i class="c7">│               </i><i class="c3">│ </i><i class="c8">Ingress </i><i class="c3">│              </i><i class="c6">│ </i><i class="c8">Postgres </i><i class="c6">│                               </i><i class="c4">│ </i><i class="c8">Worker </i><i class="c4">│   </i>
+   <i class="c7">╰───────────╯               </i><i class="c3">╰─────────╯              </i><i class="c6">╰──────────╯                               </i><i class="c4">╰────────╯   </i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+<i class="c2">── </i><i class="c6">1  Someone comments "pricing" </i><i class="c2">───────────────────────────────────────────────────────────────────────────────</i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+         <i class="c2">┆      </i><i class="c0">comment webhook     </i><i class="c2">┆                         ┆                                         ┆       </i>
+         <i class="c7">├─────────────────────────▶</i><i class="c2">┆                         ┆                                         ┆       </i>
+         <i class="c2">┆                          ┆        </i><i class="c0">save event       </i><i class="c2">┆                                         ┆       </i>
+         <i class="c2">┆          </i><i class="c1">200 OK          </i><i class="c3">├────────────────────────▶</i><i class="c2">┆                                         ┆       </i>
+         <i class="c2">┆</i><i class="c1">◀╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤                         </i><i class="c2">┆                                         ┆       </i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+         <i class="c2">┆                          ┆                         ┆ </i><i class="c0">lock contact: create run, queue first DM</i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆</i><i class="c4">◀────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+<i class="c2">── </i><i class="c6">2  First DM, then the public reply </i><i class="c2">──────────────────────────────────────────────────────────────────────────</i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+         <i class="c2">┆                          ┆                         ┆  </i><i class="c0">lock contact: recheck, mark it sending </i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆</i><i class="c4">◀────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆   </i><i class="c0">private reply: "What's your email?"   </i><i class="c2">┆       </i>
+         <i class="c2">┆</i><i class="c4">◀─────────────────────────────────────────────────────────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆                 </i><i class="c1">message ID              </i><i class="c2">┆       </i>
+         <i class="c1">├╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌▶</i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆ </i><i class="c0">run = waiting 7 days, queue public reply</i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆</i><i class="c4">◀────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆   </i><i class="c0">comment reply: "Sent you a DM!"       </i><i class="c2">┆       </i>
+         <i class="c2">┆</i><i class="c4">◀─────────────────────────────────────────────────────────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆        </i><i class="c0">mark the public reply sent       </i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆</i><i class="c4">◀────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+<i class="c2">── </i><i class="c1">3  Waiting: one database row, nothing running </i><i class="c2">───────────────────────────────────────────────────────────────</i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+<i class="c2">── </i><i class="c6">4  The person answers </i><i class="c2">───────────────────────────────────────────────────────────────────────────────────────</i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+         <i class="c2">┆  </i><i class="c0">"it's ana@example.com"  </i><i class="c2">┆                         ┆                                         ┆       </i>
+         <i class="c7">├─────────────────────────▶</i><i class="c2">┆                         ┆                                         ┆       </i>
+         <i class="c2">┆                          ┆        </i><i class="c0">save event       </i><i class="c2">┆                                         ┆       </i>
+         <i class="c2">┆                          </i><i class="c3">├────────────────────────▶</i><i class="c2">┆                                         ┆       </i>
+         <i class="c2">┆                          ┆                         ┆   </i><i class="c0">lock contact: save email, queue link  </i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆</i><i class="c4">◀────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆  </i><i class="c0">lock contact: recheck, mark it sending </i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆</i><i class="c4">◀────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆             </i><i class="c0">DM with the link            </i><i class="c2">┆       </i>
+         <i class="c2">┆</i><i class="c4">◀─────────────────────────────────────────────────────────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆                 </i><i class="c1">message ID              </i><i class="c2">┆       </i>
+         <i class="c1">├╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌▶</i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆        </i><i class="c0">mark sent, run = completed       </i><i class="c2">┆       </i>
+         <i class="c2">┆                          ┆                         ┆</i><i class="c4">◀────────────────────────────────────────┤       </i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i>
+         <i class="c2">┆                          ┆                         ┆                                         ┆       </i></pre></section>
+<section id="5-failure-sequences"><h2>Sequence: the two hardest failures</h2><pre><i class="c6">A. THE WORKER CRASHES AFTER INSTAGRAM ACCEPTED THE LINK                                                         </i>
+                                                                                                                
+   <i class="c7">╭───────────╮                                    </i><i class="c6">╭──────────╮                                  </i><i class="c4">╭────────╮    </i>
+   <i class="c7">│ </i><i class="c8">Instagram </i><i class="c7">│                                    </i><i class="c6">│ </i><i class="c8">Postgres </i><i class="c6">│                                  </i><i class="c4">│ </i><i class="c8">Worker </i><i class="c4">│    </i>
+   <i class="c7">╰───────────╯                                    </i><i class="c6">╰──────────╯                                  </i><i class="c4">╰────────╯    </i>
+         <i class="c2">┆                                                ┆                                            ┆        </i>
+         <i class="c2">┆                                                ┆   </i><i class="c0">lock contact: recheck, mark it sending   </i><i class="c2">┆        </i>
+         <i class="c2">┆                                                ┆</i><i class="c4">◀───────────────────────────────────────────┤        </i>
+         <i class="c2">┆                                                ┆               </i><i class="c0">DM with the link             </i><i class="c2">┆        </i>
+         <i class="c2">┆</i><i class="c4">◀────────────────────────────────────────────────────────────────────────────────────────────┤        </i>
+         <i class="c2">┆                                                ┆                                            ┆        </i>
+         <i class="c2">┆                                                ┆                                   </i><i class="c5">✗ crash, ID lost  </i>
+         <i class="c2">┆                                                ┆                                            ┆        </i>
+<i class="c2">── </i><i class="c4">usually: the echo settles it </i><i class="c2">────────────────────────────────────────────────────────────────────────────────</i>
+         <i class="c2">┆                                                ┆                                            ┆        </i>
+         <i class="c2">┆      </i><i class="c0">echo of our own DM, saved by ingress      </i><i class="c2">┆                                            ┆        </i>
+         <i class="c7">├───────────────────────────────────────────────▶</i><i class="c2">┆                                            ┆        </i>
+         <i class="c2">┆                                                ┆      </i><i class="c0">same contact and text: mark sent      </i><i class="c2">┆        </i>
+         <i class="c2">┆                                                ┆</i><i class="c4">◀───────────────────────────────────────────┤        </i>
+         <i class="c2">┆                                                ┆                                            ┆        </i>
+<i class="c2">── </i><i class="c5">otherwise: no echo after 2 minutes </i><i class="c2">──────────────────────────────────────────────────────────────────────────</i>
+         <i class="c2">┆                                                ┆                                            ┆        </i>
+         <i class="c2">┆                                                ┆  </i><i class="c0">mark it unknown, look up the conversation </i><i class="c2">┆        </i>
+         <i class="c2">┆</i><i class="c4">◀────────────────────────────────────────────────────────────────────────────────────────────┤        </i>
+         <i class="c2">┆                                                ┆             </i><i class="c0">if found: mark sent            </i><i class="c2">┆        </i>
+         <i class="c2">┆                                                ┆</i><i class="c4">◀───────────────────────────────────────────┤        </i>
+         <i class="c2">┆                                                ┆      </i><i class="c0">if no message: queue it once more     </i><i class="c2">┆        </i>
+         <i class="c2">┆                                                ┆</i><i class="c4">◀───────────────────────────────────────────┤        </i>
+         <i class="c2">┆                                                ┆      </i><i class="c0">if lookup failed: try again later     </i><i class="c2">┆        </i>
+         <i class="c2">┆                                                ┆</i><i class="c5">◀───────────────────────────────────────────┤        </i>
+         <i class="c2">┆                                                ┆                                            ┆        </i>
+                                                                                                                
+<i class="c2">════════════════════════════════════════════════════════════════════════════════════════════════════════════════</i>
+                                                                                                                
+<i class="c6">B. THE ANSWER ARRIVES JUST AS THE DEADLINE PASSES                                                               </i>
+                                                                                                                
+         <i class="c4">╭────────╮                                 </i><i class="c6">╭──────────╮                                  </i><i class="c4">╭─────────╮   </i>
+         <i class="c4">│ </i><i class="c8">Router </i><i class="c4">│                                 </i><i class="c6">│ </i><i class="c8">Postgres </i><i class="c6">│                                  </i><i class="c4">│ </i><i class="c8">Sweeper </i><i class="c4">│   </i>
+         <i class="c4">╰────────╯                                 </i><i class="c6">╰──────────╯                                  </i><i class="c4">╰─────────╯   </i>
+              <i class="c2">┆                                           ┆                                            ┆        </i>
+              <i class="c2">┆                </i><i class="c0">lock contact               </i><i class="c2">┆                                            ┆        </i>
+              <i class="c4">├──────────────────────────────────────────▶</i><i class="c2">┆                                            ┆        </i>
+              <i class="c2">┆                                           ┆          </i><i class="c0">lock contact: has to wait         </i><i class="c2">┆        </i>
+              <i class="c2">┆                                           ┆</i><i class="c5">◀───────────────────────────────────────────┤        </i>
+              <i class="c2">┆       </i><i class="c0">save email, queue link, commit      </i><i class="c2">┆                                            ┆        </i>
+              <i class="c4">├──────────────────────────────────────────▶</i><i class="c2">┆                                            ┆        </i>
+              <i class="c2">┆                                           ┆                </i><i class="c1">lock granted                </i><i class="c2">┆        </i>
+              <i class="c2">┆                                           </i><i class="c1">├╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌▶</i><i class="c2">┆        </i>
+              <i class="c2">┆                                           ┆    </i><i class="c0">run is no longer waiting: do nothing    </i><i class="c2">┆        </i>
+              <i class="c2">┆                                           ┆</i><i class="c4">◀───────────────────────────────────────────┤        </i>
+              <i class="c2">┆                                           ┆                                            ┆        </i></pre></section>
+<section id="6-typos"><h2>Fun stuff: typos and missed words</h2><pre><i class="c6">PEOPLE TYPE THE WAY THEY SPEAK                                                                                  </i>
+                                                                                                                
+                                    <i class="c2">╭───╮╭───╮╭───╮</i><i class="c5">╭───╮</i><i class="c2">╭───╮╭───╮</i><i class="c5">╭───╮                                         </i>
+                           <i class="c1">keyword  </i><i class="c2">│ </i><i class="c0">p </i><i class="c2">││ </i><i class="c0">r </i><i class="c2">││ </i><i class="c0">i </i><i class="c2">│</i><i class="c5">│ c │</i><i class="c2">│ </i><i class="c0">i </i><i class="c2">││ </i><i class="c0">n </i><i class="c2">│</i><i class="c5">│ g │                                         </i>
+                                    <i class="c2">╰───╯╰───╯╰───╯</i><i class="c5">╰───╯</i><i class="c2">╰───╯╰───╯</i><i class="c5">╰───╯                                         </i>
+<i class="c7">╭──────────────╮                      </i><i class="c4">=    =    =    </i><i class="c5">✗    </i><i class="c4">=    =    </i><i class="c5">✗    2 letters off, too far                 </i>
+<i class="c7">│ </i><i class="c8">prisin pls!! </i><i class="c7">│                    </i><i class="c2">╭───╮╭───╮╭───╮</i><i class="c5">╭───╮</i><i class="c2">╭───╮╭───╮</i><i class="c5">╭───╮                                         </i>
+<i class="c7">╰──┬───────────╯           </i><i class="c1">comment  </i><i class="c2">│ </i><i class="c0">p </i><i class="c2">││ </i><i class="c0">r </i><i class="c2">││ </i><i class="c0">i </i><i class="c2">│</i><i class="c5">│ s │</i><i class="c2">│ </i><i class="c0">i </i><i class="c2">││ </i><i class="c0">n </i><i class="c2">│</i><i class="c5">│ · │                                         </i>
+   <i class="c7">o                                </i><i class="c2">╰───╯╰───╯╰───╯</i><i class="c5">╰───╯</i><i class="c2">╰───╯╰───╯</i><i class="c5">╰───╯                                         </i>
+  <i class="c7">/|\                                                                                                           </i>
+  <i class="c7">/ \                                                </i><i class="c6">│                                                          </i>
+                                                     <i class="c6">│  say it out loud, soft c sounds like s                   </i>
+                                                     <i class="c6">▼                                                          </i>
+                                    <i class="c2">╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮</i><i class="c5">╭───╮                                         </i>
+                           <i class="c1">keyword  </i><i class="c2">│ </i><i class="c0">p </i><i class="c2">││ </i><i class="c0">r </i><i class="c2">││ </i><i class="c0">i </i><i class="c2">││ </i><i class="c0">s </i><i class="c2">││ </i><i class="c0">i </i><i class="c2">││ </i><i class="c0">n </i><i class="c2">│</i><i class="c5">│ g │                                         </i>
+                                    <i class="c2">╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯</i><i class="c5">╰───╯                                         </i>
+                                      <i class="c4">=    =    =    =    =    =    </i><i class="c5">✗    </i><i class="c4">1 letter off, close enough             </i>
+                                    <i class="c2">╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮</i><i class="c5">╭───╮               </i><i class="c4">│                         </i>
+                           <i class="c1">comment  </i><i class="c2">│ </i><i class="c0">p </i><i class="c2">││ </i><i class="c0">r </i><i class="c2">││ </i><i class="c0">i </i><i class="c2">││ </i><i class="c0">s </i><i class="c2">││ </i><i class="c0">i </i><i class="c2">││ </i><i class="c0">n </i><i class="c2">│</i><i class="c5">│ · │               </i><i class="c4">│                         </i>
+                                    <i class="c2">╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯</i><i class="c5">╰───╯               </i><i class="c4">▼                         </i>
+                                                                           <i class="c4">╭──────────────────────╮             </i>
+                                                                           <i class="c4">│ ╲__              __╱ │             </i>
+                                                                           <i class="c4">│    ╲____________╱    │             </i>
+                                                                           <i class="c4">│       </i><i class="c8">DM sent!       </i><i class="c4">│             </i>
+                                                                           <i class="c4">╰──────────────────────╯             </i>
+                                                                                                                
+<i class="c2">────────────────────────────────────────────────────────────────────────────────────────────────────────────────</i>
+                                                                                                                
+<i class="c6">SOME WORDS ARE JUST DIFFERENT                                                                                   </i>
+                                                                                                                
+<i class="c7">╭────────╮                       </i><i class="c3">╭───────────────────────────────────╮       </i><i class="c4">╭─────────────────────────────────╮</i>
+<i class="c7">│ </i><i class="c8">price? </i><i class="c7">│                       </i><i class="c3">│ </i><i class="c8">comments that didn't match        </i><i class="c3">│       </i><i class="c4">│ </i><i class="c8">14 people wrote "price"         </i><i class="c4">│</i>
+<i class="c7">╰──┬─────╯   ╭───────╮           </i><i class="c3">│                                   │       </i><i class="c4">│ </i><i class="c8">and got nothing.                </i><i class="c4">│</i>
+   <i class="c7">o         │ </i><i class="c8">PRICE </i><i class="c7">│           </i><i class="c3">│ </i><i class="c0">price     </i><i class="c6">●●●●●●●●●●●●●● </i><i class="c1">14       </i><i class="c3">│       </i><i class="c4">│                                 │</i>
+  <i class="c7">/|\        ╰──┬────╯  ───────▶ </i><i class="c3">│ </i><i class="c0">cost      </i><i class="c3">●●●●● </i><i class="c1">5                 </i><i class="c3">│─────▶ </i><i class="c4">│ ╭────────╮  </i><i class="c1">╭──────╮            </i><i class="c4">│</i>
+  <i class="c7">/ \           o                </i><i class="c3">│ </i><i class="c0">how much  </i><i class="c3">●●● </i><i class="c1">3                   </i><i class="c3">│       </i><i class="c4">│ │ Add it │  </i><i class="c1">│ Skip │            </i><i class="c4">│</i>
+               <i class="c7">/|\               </i><i class="c3">│                                   │       </i><i class="c4">│ ╰────────╯  </i><i class="c1">╰──────╯            </i><i class="c4">│</i>
+               <i class="c7">/ \               </i><i class="c3">╰───────────────────────────────────╯       </i><i class="c4">╰─────────────────────────────────╯</i>
+                                                                                                                
+                                                                                                                
+<i class="c1">Numbers are made up for the example.                                                                            </i></pre></section>
+</body></html>

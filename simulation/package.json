@@ -1,0 +1,6 @@
+{
+  "name": "comment-automation-simulation",
+  "private": true,
+  "type": "module",
+  "dependencies": { "pg": "8.23.1" }
+}
