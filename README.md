@@ -7,4 +7,4 @@ A backend for automations that start when someone comments on a social media pos
 | Folder | What's inside |
 |---|---|
 | [`simulation/`](simulation) | Runs the design on real Postgres with racing workers, crashes and a fake Instagram |
-| [`architecture/diagrams/`](architecture/diagrams) | The script that draws the text charts |
+| [`architecture/diagrams/`](architecture/diagrams) | The charts, and the script that draws them |

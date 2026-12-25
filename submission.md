@@ -36,50 +36,10 @@ These shape the design more than anything else.
 ## Architecture
 
 <!-- chart:1-components -->
-```text
-
-╭──────────────────────╮              ╭────────────────────────────────╮                ╔══════════════════════╗
-│ Instagram            │              │ Webhook ingress      «process» │                ║ Postgres             ║
-│ «external»           │              │ check signature                │                ║ state and queues     ║
-│                      │  webhooks    │ save events                    │  INSERT        ║                      ║
-│ comments             │─────────────▶│ return 200 in under 5 s        │───────────────▶║  events              ║
-│ messages             │              ╰────────────────────────────────╯                ║  queue: incoming     ║
-│ our own DMs (echoes) │                                                                ║                      ║
-│                      │                                                                ║                      ║
-│                      │              ╭────────────────────────────────╮                ║                      ║
-│                      │              │ Worker               «process» │                ║                      ║
-│                      │              │ ╭────────────────────────────╮ │                ║                      ║
-│                      │              │ │ Router                     │ │ short locked   ║  contacts            ║
-│                      │              │ │ start or resume a run      │◀────────────────▶║  one lock per person ║
-│                      │              │ ╰────────────────────────────╯ │ transactions   ║                      ║
-│                      │              │ ╭────────────────────────────╮ │                ║                      ║
-│                      │              │ │ Sweeper                    │ │                ║  runs                ║
-│                      │              │ │ deadlines, uncertain sends │◀────────────────▶║  timer: wait_until   ║
-│                      │              │ ╰────────────────────────────╯ │                ║                      ║
-│                      │              │ ╭────────────────────────────╮ │                ║                      ║
-│                      │              │ │ Sender                     │ │                ║  sends               ║
-│                      │              │ │ recheck, pace, then send   │◀────────────────▶║  queue: outgoing     ║
-│                      │              │ ╰────────────────────────────╯ │                ║                      ║
-│                      │              │               │                │                ║                      ║
-│                      │              │               │  after commit  │                ║  account_limits      ║
-│                      │              │               ▼                │                ║  pace and pause      ║
-│ private replies      │              │ ╭────────────────────────────╮ │                ║                      ║
-│ DMs                  │  HTTPS       │ │ Platform adapter           │ │                ║                      ║
-│ comment replies      │◀───────────────│ result: sent, rejected,    │ │                ║                      ║
-│                      │              │ │ retry later or unknown     │ │                ║                      ║
-│                      │              │ ╰────────────────────────────╯ │                ║                      ║
-╰──────────────────────╯              ╰────────────────────────────────╯                ║                      ║
-                                                                                        ║                      ║
-                                                                                        ║  automations         ║
-                                                                                        ║  on or off, priority ║
-╭──────────────────────╮              ╭────────────────────────────────╮                ║                      ║
-│ Customer     «actor» │              │ Automation API  «existing app» │  versions      ║  automation_versions ║
-│ builds automations   │─────────────▶│ create, publish, disable       │───────────────▶║  never edited        ║
-│ reads the run log    │              │ stop all, run log              │                ║                      ║
-╰──────────────────────╯              ╰────────────────────────────────╯                ╚══════════════════════╝
-
-Rule: no database lock is ever held while Instagram is being called.
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture/diagrams/images/1-components-dark.png">
+  <img src="architecture/diagrams/images/1-components-light.png" alt="Component diagram. Instagram sends webhooks to the ingress process, which saves events in Postgres. The worker (router, sweeper, sender) reads and writes Postgres, and calls Instagram through the platform adapter after commit. Customers manage automations through the API.">
+</picture>
 
 The ingress only checks the signature, saves the event and returns 200. It runs separately, so a worker crash doesn't stop us receiving. That matters, since Meta [unsubscribes an app](https://developers.facebook.com/documentation/business-messaging/messenger-platform/webhooks) after an hour of failed message webhooks.
 
@@ -90,51 +50,10 @@ I skipped Kafka and Temporal. With a separate queue, saving an event and queuein
 ## Data model
 
 <!-- chart:2-data-model -->
-```text
-
-╭────────────────────────────╮           ╭────────────────────────────╮           ╭────────────────────────────╮
-│ automations                │           │ runs                 timer │           │ events               queue │
-├────────────────────────────┤           ├────────────────────────────┤           ├────────────────────────────┤
-│ PK id                      │           │ PK id                      │           │ PK id                      │
-│ FK account_id              │         * │ FK automation_id           │           │    account_id              │
-│    status                  │     ╭─────│ FK version_id              │ 0..1    1 │    platform_user_id        │
-│ FK live_version_id         │     │     │ FK contact_id     nullable │───────────│    kind                    │
-│    priority                │     │     │ FK trigger_event_id        │           │    platform_event_id       │
-╰────────────────────────────╯     │     │    post_id                 │           │    payload   jsonb         │
-               │ 1                 │     │    status                  │           │    occurred_at             │
-               │                   │     │    step_index              │           │    next_attempt_at         │
-               │                   │     │    context   jsonb         │ *         │    attempts                │
-               │ *                 │     │    invalid_answers         │─────╮     │    processed_at            │
-╭────────────────────────────╮     │     │    wait_until              │     │     │    outcome                 │
-│ automation_versions        │     │     │    finish_reason           │     │     ├────────────────────────────┤
-├────────────────────────────┤     │     ├────────────────────────────┤     │     │ unique account, kind,      │
-│ PK id                      │ 1   │     │ unique trigger_event_id    │     │     │        platform_event_id   │
-│ FK automation_id           │─────╯     │ unique contact_id if live  │     │     ╰────────────────────────────╯
-│    version                 │           ╰────────────────────────────╯     │
-│    trigger   jsonb         │                          │ 1                 │
-│    steps     jsonb         │                          │                   │
-├────────────────────────────┤                          │ *                 │
-│ unique automation, version │           ╭────────────────────────────╮     │
-╰────────────────────────────╯           │ sends                queue │     │     ╭────────────────────────────╮
-                                         ├────────────────────────────┤     │     │ contacts              lock │
-                                         │ PK id                      │     │     ├────────────────────────────┤
-                                         │ FK run_id                  │     │ 0..1│ PK id                      │
-                                         │    step_index              │     ╰─────│    account_id              │
-                                         │    attempt                 │           │    platform_user_id        │
-╭────────────────────────────╮           │    kind                    │           │    last_inbound_at         │
-│ account_limits             │           │    payload   jsonb         │           │    opted_out_at            │
-├────────────────────────────┤           │    status                  │           ├────────────────────────────┤
-│ PK account_id              │           │    send_after              │           │ unique account,            │
-│    next_private_reply_at   │           │    expires_at              │           │        platform_user_id    │
-│    next_lookup_at          │           │    started_at              │           ╰────────────────────────────╯
-│    paused_until            │           │    platform_message_id     │
-│    paused_reason           │           │    error_code              │
-╰────────────────────────────╯           ├────────────────────────────┤           account_id points at the
-                                         │ unique run, step, attempt  │           product's existing accounts
-live = active or waiting                 ╰────────────────────────────╯
-nullable = some ad comments
-           arrive without an ID
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture/diagrams/images/2-data-model-dark.png">
+  <img src="architecture/diagrams/images/2-data-model-light.png" alt="Data model with seven tables: automations, automation_versions, runs, sends, events, contacts and account_limits, with their columns, keys and unique rules.">
+</picture>
 
 Steps are stored as JSON in a version that never changes, so editing an automation doesn't touch people who are halfway through.
 
@@ -162,109 +81,16 @@ CREATE UNIQUE INDEX sends_once ON sends (run_id, step_index, attempt);
 ## How a run works
 
 <!-- chart:3-states -->
-```text
-RUN: one person going through one automation
-                                                                             invalid answer: ask again
-                                                                                ╭───────────────╮
-                                                                                │               ▼
-trigger   ╭────────────────────────────────────╮  question sent     ╭──────────────────────────────────────╮
-          │                                    │───────────────────▶│                                      │
-● ───────▶│               active               │                    │               waiting                │
-          │                                    │◀───────────────────│                                      │
-          ╰────────────────────────────────────╯  valid answer      ╰──────────────────────────────────────╯
-              │               │             │                           │         │                   │
-              │               │             │                           │         │                   │
-              │               │             │ stop all, opted out       │         │                   │
-              │               │             │                           │         │                   │
-              │ send refused, │             ╰────────╮      ╭───────────╯         │ deadline, or      │
- last step    │ too late, or  │                      │      │                     │ 3 invalid         │ newer
- sent         │ unconfirmed   │                      │      │                     │ answers           │ trigger
-              │               │                      │      │                     │                   │
-              ▼               ▼                      ▼      ▼                     ▼                   ▼
-╔════════════════╗     ╔════════════════╗      ╔════════════════╗     ╔════════════════╗      ╔════════════════╗
-║   completed    ║     ║     failed     ║      ║   cancelled    ║     ║   unanswered   ║      ║   superseded   ║
-╚════════════════╝     ╚════════════════╝      ╚════════════════╝     ╚════════════════╝      ╚════════════════╝
-
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-SEND: one message going out
-
-                         rate limited: surely not sent                         ID back  ╔════════════════╗
-                   ╭─────────────────────────────────────╮                   ╭─────────▶║      sent      ║◀───╮
-                   │                                     │                   │          ╚════════════════╝    │
-                   ▼                            ╭────────────────╮           │                                │
-          ╭────────────────╮ commit, then call  │                │───────────╯                                │
-● ───────▶│     queued     │───────────────────▶│    sending     │                                            │
-          ╰────────────────╯                    │                │───────────╮ refused  ╔════════════════╗    │
-                   │                            ╰────────────────╯           ╰─────────▶║    rejected    ║    │
-                   │                                     │                              ╚════════════════╝    │
-                   │ no longer needed                    │                                                    │
-                   │ or window closed                    │                                                    │
-                   │                                     │                                  echo or lookup    │
-                   │                                     │                                  finds the message │
-                   ▼                                     │  crash, timeout or                                 │
-          ╔════════════════╗                             │  unclear error               ╭────────────────╮    │
-          ║   cancelled    ║                             ╰─────────────────────────────▶│    unknown     │────╯
-          ╚════════════════╝                                                            ╰────────────────╯
-
-
-Rule: unknown never goes back to queued. A resend is a new row, allowed once, for the link only.
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture/diagrams/images/3-states-dark.png">
+  <img src="architecture/diagrams/images/3-states-light.png" alt="State diagrams. A run moves between active and waiting, and ends as completed, failed, cancelled, unanswered or superseded. A send goes from queued to sending, then to sent, rejected or unknown, and can be cancelled while queued.">
+</picture>
 
 <!-- chart:4-pricing-sequence -->
-```text
-   ╭───────────╮               ╭─────────╮              ╭──────────╮                               ╭────────╮
-   │ Instagram │               │ Ingress │              │ Postgres │                               │ Worker │
-   ╰───────────╯               ╰─────────╯              ╰──────────╯                               ╰────────╯
-         ┆                          ┆                         ┆                                         ┆
-── 1  Someone comments "pricing" ───────────────────────────────────────────────────────────────────────────────
-         ┆                          ┆                         ┆                                         ┆
-         ┆      comment webhook     ┆                         ┆                                         ┆
-         ├─────────────────────────▶┆                         ┆                                         ┆
-         ┆                          ┆        save event       ┆                                         ┆
-         ┆          200 OK          ├────────────────────────▶┆                                         ┆
-         ┆◀╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤                         ┆                                         ┆
-         ┆                          ┆                         ┆                                         ┆
-         ┆                          ┆                         ┆ lock contact: create run, queue first DM┆
-         ┆                          ┆                         ┆◀────────────────────────────────────────┤
-         ┆                          ┆                         ┆                                         ┆
-── 2  First DM, then the public reply ──────────────────────────────────────────────────────────────────────────
-         ┆                          ┆                         ┆                                         ┆
-         ┆                          ┆                         ┆  lock contact: recheck, mark it sending ┆
-         ┆                          ┆                         ┆◀────────────────────────────────────────┤
-         ┆                          ┆                         ┆   private reply: "What's your email?"   ┆
-         ┆◀─────────────────────────────────────────────────────────────────────────────────────────────┤
-         ┆                          ┆                         ┆                 message ID              ┆
-         ├╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌▶┆
-         ┆                          ┆                         ┆ run = waiting 7 days, queue public reply┆
-         ┆                          ┆                         ┆◀────────────────────────────────────────┤
-         ┆                          ┆                         ┆   comment reply: "Sent you a DM!"       ┆
-         ┆◀─────────────────────────────────────────────────────────────────────────────────────────────┤
-         ┆                          ┆                         ┆        mark the public reply sent       ┆
-         ┆                          ┆                         ┆◀────────────────────────────────────────┤
-         ┆                          ┆                         ┆                                         ┆
-── 3  Waiting: one database row, nothing running ───────────────────────────────────────────────────────────────
-         ┆                          ┆                         ┆                                         ┆
-── 4  The person answers ───────────────────────────────────────────────────────────────────────────────────────
-         ┆                          ┆                         ┆                                         ┆
-         ┆  "it's ana@example.com"  ┆                         ┆                                         ┆
-         ├─────────────────────────▶┆                         ┆                                         ┆
-         ┆                          ┆        save event       ┆                                         ┆
-         ┆                          ├────────────────────────▶┆                                         ┆
-         ┆                          ┆                         ┆   lock contact: save email, queue link  ┆
-         ┆                          ┆                         ┆◀────────────────────────────────────────┤
-         ┆                          ┆                         ┆  lock contact: recheck, mark it sending ┆
-         ┆                          ┆                         ┆◀────────────────────────────────────────┤
-         ┆                          ┆                         ┆             DM with the link            ┆
-         ┆◀─────────────────────────────────────────────────────────────────────────────────────────────┤
-         ┆                          ┆                         ┆                 message ID              ┆
-         ├╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌▶┆
-         ┆                          ┆                         ┆        mark sent, run = completed       ┆
-         ┆                          ┆                         ┆◀────────────────────────────────────────┤
-         ┆                          ┆                         ┆                                         ┆
-         ┆                          ┆                         ┆                                         ┆
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture/diagrams/images/4-pricing-sequence-dark.png">
+  <img src="architecture/diagrams/images/4-pricing-sequence-light.png" alt="Sequence diagram of the pricing example. The comment is saved, the first DM asks for an email, the public reply goes out, the run waits, and the answer triggers the DM with the link.">
+</picture>
 
 When a comment comes in, the router checks the keyword and whether this person already had this automation on this post. If two automations match, the one with higher priority runs. Then it creates the run and queues the first DM.
 
@@ -281,59 +107,10 @@ The hard case is a crash right after Instagram accepts a message, because then w
 If the lookup works and still finds nothing, it depends on the message. The first DM and the public reply are never sent again. The link is sent once more, because a double link is better than no link after someone gave us their email.
 
 <!-- chart:5-failure-sequences -->
-```text
-A. THE WORKER CRASHES AFTER INSTAGRAM ACCEPTED THE LINK
-
-   ╭───────────╮                                    ╭──────────╮                                  ╭────────╮
-   │ Instagram │                                    │ Postgres │                                  │ Worker │
-   ╰───────────╯                                    ╰──────────╯                                  ╰────────╯
-         ┆                                                ┆                                            ┆
-         ┆                                                ┆   lock contact: recheck, mark it sending   ┆
-         ┆                                                ┆◀───────────────────────────────────────────┤
-         ┆                                                ┆               DM with the link             ┆
-         ┆◀────────────────────────────────────────────────────────────────────────────────────────────┤
-         ┆                                                ┆                                            ┆
-         ┆                                                ┆                                   ✗ crash, ID lost
-         ┆                                                ┆                                            ┆
-── usually: the echo settles it ────────────────────────────────────────────────────────────────────────────────
-         ┆                                                ┆                                            ┆
-         ┆      echo of our own DM, saved by ingress      ┆                                            ┆
-         ├───────────────────────────────────────────────▶┆                                            ┆
-         ┆                                                ┆      same contact and text: mark sent      ┆
-         ┆                                                ┆◀───────────────────────────────────────────┤
-         ┆                                                ┆                                            ┆
-── otherwise: no echo after 2 minutes ──────────────────────────────────────────────────────────────────────────
-         ┆                                                ┆                                            ┆
-         ┆                                                ┆  mark it unknown, look up the conversation ┆
-         ┆◀────────────────────────────────────────────────────────────────────────────────────────────┤
-         ┆                                                ┆             if found: mark sent            ┆
-         ┆                                                ┆◀───────────────────────────────────────────┤
-         ┆                                                ┆      if no message: queue it once more     ┆
-         ┆                                                ┆◀───────────────────────────────────────────┤
-         ┆                                                ┆      if lookup failed: try again later     ┆
-         ┆                                                ┆◀───────────────────────────────────────────┤
-         ┆                                                ┆                                            ┆
-
-════════════════════════════════════════════════════════════════════════════════════════════════════════════════
-
-B. THE ANSWER ARRIVES JUST AS THE DEADLINE PASSES
-
-         ╭────────╮                                 ╭──────────╮                                  ╭─────────╮
-         │ Router │                                 │ Postgres │                                  │ Sweeper │
-         ╰────────╯                                 ╰──────────╯                                  ╰─────────╯
-              ┆                                           ┆                                            ┆
-              ┆                lock contact               ┆                                            ┆
-              ├──────────────────────────────────────────▶┆                                            ┆
-              ┆                                           ┆          lock contact: has to wait         ┆
-              ┆                                           ┆◀───────────────────────────────────────────┤
-              ┆       save email, queue link, commit      ┆                                            ┆
-              ├──────────────────────────────────────────▶┆                                            ┆
-              ┆                                           ┆                lock granted                ┆
-              ┆                                           ├╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌▶┆
-              ┆                                           ┆    run is no longer waiting: do nothing    ┆
-              ┆                                           ┆◀───────────────────────────────────────────┤
-              ┆                                           ┆                                            ┆
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture/diagrams/images/5-failure-sequences-dark.png">
+  <img src="architecture/diagrams/images/5-failure-sequences-light.png" alt="Sequence diagrams of two failures. In A the worker crashes after Instagram accepted the link, and the echo or a lookup settles it. In B the answer arrives as the deadline passes, and the contact lock decides who goes first.">
+</picture>
 
 | Case | What we do |
 |---|---|
@@ -387,49 +164,10 @@ So "prisin" should still get a DM. I remembered the Levenshtein algorithm from m
 So we compare how the words sound. A soft "c" turns into "s", and then only one letter is off.
 
 <!-- chart:6-typos -->
-```text
-PEOPLE TYPE THE WAY THEY SPEAK
-
-                                    ╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮
-                           keyword  │ p ││ r ││ i ││ c ││ i ││ n ││ g │
-                                    ╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯
-╭──────────────╮                      =    =    =    ✗    =    =    ✗    2 letters off, too far
-│ prisin pls!! │                    ╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮
-╰──┬───────────╯           comment  │ p ││ r ││ i ││ s ││ i ││ n ││ · │
-   o                                ╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯
-  /|\
-  / \                                                │
-                                                     │  say it out loud, soft c sounds like s
-                                                     ▼
-                                    ╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮
-                           keyword  │ p ││ r ││ i ││ s ││ i ││ n ││ g │
-                                    ╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯
-                                      =    =    =    =    =    =    ✗    1 letter off, close enough
-                                    ╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮╭───╮               │
-                           comment  │ p ││ r ││ i ││ s ││ i ││ n ││ · │               │
-                                    ╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯╰───╯               ▼
-                                                                           ╭──────────────────────╮
-                                                                           │ ╲__              __╱ │
-                                                                           │    ╲____________╱    │
-                                                                           │       DM sent!       │
-                                                                           ╰──────────────────────╯
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-SOME WORDS ARE JUST DIFFERENT
-
-╭────────╮                       ╭───────────────────────────────────╮       ╭─────────────────────────────────╮
-│ price? │                       │ comments that didn't match        │       │ 14 people wrote "price"         │
-╰──┬─────╯   ╭───────╮           │                                   │       │ and got nothing.                │
-   o         │ PRICE │           │ price     ●●●●●●●●●●●●●● 14       │       │                                 │
-  /|\        ╰──┬────╯  ───────▶ │ cost      ●●●●● 5                 │─────▶ │ ╭────────╮  ╭──────╮            │
-  / \           o                │ how much  ●●● 3                   │       │ │ Add it │  │ Skip │            │
-               /|\               │                                   │       │ ╰────────╯  ╰──────╯            │
-               / \               ╰───────────────────────────────────╯       ╰─────────────────────────────────╯
-
-
-Numbers are made up for the example.
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture/diagrams/images/6-typos-dark.png">
+  <img src="architecture/diagrams/images/6-typos-light.png" alt="Illustration of typo matching. &quot;prisin&quot; is two letters off &quot;pricing&quot;, but only one once soft c is read as s, so the DM is sent. Below, comments that did not match are counted, and the customer can add &quot;price&quot; as a keyword.">
+</picture>
 
 An exact match always goes first, and the first letter has to be the same. Typos count only for keywords with 6 letters or more, because "info" is one letter away from "into". A wrong match would DM someone who didn't ask, and "praising" can still slip through, so the customer can turn this off.
 

@@ -1,8 +1,11 @@
 // Draws the architecture charts with ascii-magic-art's drawing kit, in the style of its
 // sequence-diagram, state-machine, er-diagram and architecture-map pieces.
-//   npm install && npm run draw     updates the charts in ../../submission.md and charts.html
+//   npm install && npm run draw     writes images/*.png (light and dark) and charts.html
+// The images need Chrome or Edge. Set CHROME to its path if it isn't found.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Grid } from "ascii-magic-art/lib/kit.js";
 import { restyle } from "ascii-magic-art/runtime/glyphs.js";
@@ -323,20 +326,39 @@ function html(frame) {
     return out;
   }).join("\n");
 }
-const DOCS = ["../architecture.md", "../../submission.md"].map((f) => path.join(HERE, f)).filter((f) => fs.existsSync(f));
-const docs = DOCS.map((f) => fs.readFileSync(f, "utf8"));
+// Light and dark images, in the same colours as the web page.
+const THEMES = {
+  light: { bg: "#ffffff", line: "#d5dde5", c: { 0: "#17212b", 1: "#5b6875", 2: "#c3ced8", 3: "#1f5fa8", 4: "#1c7a45", 5: "#c0362c", 6: "#a85a08", 7: "#7446b0", 8: "#17212b" } },
+  dark: { bg: "#141c24", line: "#2b3742", c: { 0: "#e3eaf1", 1: "#93a1af", 2: "#3d4c5a", 3: "#79c0ff", 4: "#7ee787", 5: "#ff7b72", 6: "#ffa657", 7: "#d2a8ff", 8: "#e3eaf1" } },
+};
+const BROWSER = [process.env.CHROME, "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p && fs.existsSync(p));
+if (!BROWSER) throw new Error("Chrome or Edge not found. Set CHROME to its path.");
+const IMAGES = path.join(HERE, "images"), TMP = fs.mkdtempSync(path.join(os.tmpdir(), "charts-"));
+fs.mkdirSync(IMAGES, { recursive: true });
+const CELL_W = 8, CELL_H = 16, PAD = 24;
+function image(file, frame) {
+  const rows = html(frame).replace(/^(\s*\n)+/, "").trimEnd().replace(/[✗✘]/g, "<b>$&</b>").split("\n");
+  const cols = Math.max(...frame.text.split("\n").map((l) => [...l.trimEnd()].length));
+  const w = cols * CELL_W + 2 * PAD, h = rows.length * CELL_H + 2 * PAD;
+  for (const [name, t] of Object.entries(THEMES)) {
+    const page = path.join(TMP, `${file}-${name}.html`);
+    // Cascadia Mono is 0.5859em wide, so this size makes every character exactly one cell.
+    fs.writeFileSync(page, `<!DOCTYPE html><meta charset="utf-8"><style>*{box-sizing:border-box}html,body{margin:0;overflow:hidden}
+pre{margin:0;width:${w}px;height:${h}px;padding:${PAD - 1}px;border:1px solid ${t.line};border-radius:8px;background:${t.bg};color:${t.c[0]};font:${CELL_W / 0.5859375}px/${CELL_H}px "Cascadia Mono",Consolas,Menlo,"DejaVu Sans Mono",monospace;font-variant-ligatures:none}
+i{font-style:normal}b{display:inline-block;width:${CELL_W}px;height:${CELL_H}px;vertical-align:top;font-weight:inherit}.c8{font-weight:600}${Object.entries(t.c).map(([k, v]) => `.c${k}{color:${v}}`).join("")}</style><pre>${rows.join("\n")}</pre>`);
+    execFileSync(BROWSER, ["--headless=new", "--disable-gpu", "--disable-lcd-text", "--hide-scrollbars", "--force-device-scale-factor=2", "--default-background-color=00000000",
+      `--user-data-dir=${path.join(TMP, "profile")}`, `--window-size=${w},${h}`, `--screenshot=${path.join(IMAGES, `${file}-${name}.png`)}`, "file:///" + page.replace(/\\/g, "/")], { stdio: "ignore" });
+  }
+}
+
 let body = "";
 for (const [file, title, make] of CHARTS) {
   const f = make().frame();
-  const text = f.text.split("\n").map((l) => l.trimEnd()).join("\n").trimEnd();
-  const slot = new RegExp("(<!-- chart:" + file + " -->\\n```text\\n)[^`]*```");
-  docs.forEach((doc, i) => {
-    if (!slot.test(doc)) return; // not every chart is in every document
-    docs[i] = doc.replace(slot, (_, open) => open + text + "\n```");
-  });
+  image(file, f);
   body += `<section id="${file}"><h2>${esc(title)}</h2><pre>${html(f)}</pre></section>\n`;
 }
-docs.forEach((doc, i) => fs.writeFileSync(DOCS[i], doc));
+fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 const css = Object.entries(PAL).map(([k, v]) => `.c${k}{color:${v}}`).join("");
 fs.writeFileSync(path.join(HERE, "charts.html"), `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Comment automation: architecture charts</title>
