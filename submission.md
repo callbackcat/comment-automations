@@ -174,9 +174,9 @@ Instagram was simulated from its docs, and I didn't test a crash of Postgres its
 
 From my experience in marketing, people type in a rush or just goof around, but someone who comments is already a warm lead, and it would be silly to lose them over one wrong letter.
 
-So "prisin" should still get a DM. I remembered the Levenshtein algorithm from my uni lectures. It counts how many letters you have to change to turn one word into another. So that got tested first, and well, on its own it doesn't work great here. "prisin" is two letters away from "pricing", and if we allow two then "driving" matches as well.
+So "prisin" should still get a DM. I remembered the Levenshtein algorithm from my uni lectures. It counts how many letters you have to change to turn one word into another. The catch is that "prisin" is two letters away from "pricing", and if we allow two, then "printing" matches as well.
 
-So we compare how the words sound. A soft "c" turns into "s", and then only one letter is off.
+But writing "s" instead of "c" isn't really a typo, people just write what they hear. So we first turn a soft "c" into "s", and only then count the letters with Levenshtein. Now "prisin" is just one letter off, so it gets the DM, and "printing" is still two, so it doesn't.
 
 <!-- chart:6-typos -->
 <picture>
