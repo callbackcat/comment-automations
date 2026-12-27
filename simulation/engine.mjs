@@ -35,6 +35,7 @@ CREATE UNIQUE INDEX sends_once ON sends (run_id, step_index, attempt);
 CREATE INDEX sends_queued ON sends (account_id, id) WHERE status = 'queued';
 CREATE INDEX sends_open ON sends (status, started_at) WHERE status IN ('sending', 'unknown');
 CREATE INDEX sends_mid ON sends (platform_message_id);
+CREATE INDEX sends_reported ON sends (account_id, send_after) WHERE platform_message_id IS NOT NULL AND kind <> 'comment_reply';
 CREATE TABLE account_limits (
   account_id int PRIMARY KEY, next_private_reply_at bigint NOT NULL DEFAULT 0,
   paused_until bigint NOT NULL DEFAULT 0, paused_reason text,
@@ -49,6 +50,9 @@ export const TEXT = {
 };
 const EMAIL = /[^\s@<>]+@[^\s@<>]+\.[a-z]{2,}/i;
 const WAIT_STEP = 2, LINK_STEP = 3;
+// A DM with a message ID that Instagram hasn't reported back. Uses the index events_once.
+export const UNREPORTED = `s.platform_message_id IS NOT NULL AND s.kind<>'comment_reply'
+  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.account_id=s.account_id AND e.kind='echo' AND e.platform_event_id=s.platform_message_id)`;
 const one = async (c, q, p) => (await c.query(q, p)).rows[0];
 
 export async function tx(c, fn) {
@@ -208,7 +212,8 @@ export class Engine {
       ORDER BY s.id`, [ev.account_id, contact.id])).rows.filter((s) => this.same(s.body, text)
       && (!this.cfg.echoWindow || (Number(ev.occurred_at) >= Number(s.started_at) && Number(ev.occurred_at) <= Number(s.started_at) + this.cfg.echoWait)));
     const mine = open.filter((s) => s.contact_id === contact.id), unbound = open.filter((s) => !s.contact_id);
-    const hit = mine[0] ?? (unbound.length === 1 ? unbound[0] : null);
+    // The same text can go out twice, so take the last one we started before this message.
+    const hit = mine.at(-1) ?? (unbound.length === 1 ? unbound[0] : null);
     if (!hit) return "foreign";
     await this.settle(c, hit.id, contact, { result: "sent", mid });
     return "matched";
@@ -282,7 +287,10 @@ export class Engine {
     const run = await one(c, "SELECT * FROM runs WHERE id=$1 FOR UPDATE", [run_id]);
     const s = await one(c, "SELECT * FROM sends WHERE id=$1 FOR UPDATE", [sendId]);
     if (!["sending", "unknown"].includes(s.status)) return;
-    await c.query("UPDATE sends SET status=$2, platform_message_id=$3, note=$4 WHERE id=$1", [s.id, res.result, res.mid ?? null, res.note ?? null]);
+    // Instagram's own answer says whose message this is. If a guess gave it to another send, that one is open again.
+    if (res.mid && this.cfg.crossOff) await c.query("UPDATE sends SET status='unknown', platform_message_id=NULL, note=NULL, send_after=0 WHERE platform_message_id=$1 AND id<>$2", [res.mid, s.id]);
+    // From here send_after means "look for Instagram's report after".
+    await c.query("UPDATE sends SET status=$2, platform_message_id=$3, note=$4, send_after=$5 WHERE id=$1", [s.id, res.result, res.mid ?? null, res.note ?? null, this.now() + (this.cfg.reportWait ?? 0)]);
     if (contact && !run.contact_id && ["active", "waiting"].includes(run.status)) {
       const other = await this.liveRun(c, contact.id);
       if (other?.status === "waiting") await this.finish(c, other, "superseded", "newer trigger");
@@ -342,7 +350,13 @@ export class Engine {
   resolve(c, s, found) {
     return tx(c, async () => {
       const contact = s.user && await this.lockContact(c, s.account_id, s.user);
-      if (found) return this.settle(c, s.id, contact, { result: "sent", mid: found });
+      // Someone else may have claimed this message since we looked. Then we look again later.
+      if (found && await one(c, "SELECT 1 FROM sends WHERE platform_message_id=$1 AND id<>$2", [found, s.id])) return;
+      if (found) {
+        await this.settle(c, s.id, contact, { result: "sent", mid: found });
+        if (await one(c, "SELECT 1 FROM sends WHERE id=$1 AND platform_message_id=$2", [s.id, found])) await this.reported(c, s, found);
+        return;
+      }
       const run = await one(c, "SELECT * FROM runs WHERE id=$1 FOR UPDATE", [s.run_id]);
       const cur = await one(c, "SELECT * FROM sends WHERE id=$1 FOR UPDATE", [s.id]);
       if (cur.status !== "unknown" || cur.note) return;
@@ -353,5 +367,25 @@ export class Engine {
       const k = await one(c, "SELECT last_inbound_at FROM contacts WHERE id=$1", [run.contact_id]);
       await this.queue(c, run, LINK_STEP, 2, "dm", TEXT.link, Number(k.last_inbound_at) + this.cfg.replyWindow);
     });
+  }
+
+  /* ---- crossing off: every DM we have an ID for should be reported back by Instagram ---- */
+  // The report was lost, but we saw the message ourselves. Write the report down, so the DM is crossed off.
+  // If the real one still shows up, the unique index on events drops it.
+  reported(c, s, mid) {
+    return c.query(`INSERT INTO events (account_id, kind, platform_event_id, platform_user_id, payload, occurred_at, received_at, processed_at, outcome)
+      VALUES ($1,'echo',$2,$3,'{}',$4,$4,$4,'looked_up') ON CONFLICT DO NOTHING`, [s.account_id, mid, s.user ?? null, this.now()]);
+  }
+  async nextUnreported(c) {
+    if (!this.cfg.crossOff) return;
+    const now = this.now();
+    const due = await one(c, `SELECT s.id FROM sends s WHERE s.account_id=$1 AND s.send_after BETWEEN $2 AND $3 AND s.note IS NULL AND ${UNREPORTED} ORDER BY s.send_after LIMIT 1`,
+      [this.account, now - 24 * HOUR, now]);
+    if (!due || !(await c.query("UPDATE account_limits SET next_lookup_at=$2 WHERE account_id=$1 AND next_lookup_at<=$3", [this.account, now + 1000, now])).rowCount) return;
+    return one(c, "UPDATE sends SET send_after=$2 WHERE id=$1 AND send_after<=$3 RETURNING *", [due.id, now + 30_000, now]);
+  }
+  // seen: does Instagram have this message? If not, a person should look. It is never sent again.
+  followUp(c, s, seen) {
+    return seen ? this.reported(c, s, s.platform_message_id) : c.query("UPDATE sends SET note='Instagram does not have it' WHERE id=$1", [s.id]);
   }
 }

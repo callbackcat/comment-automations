@@ -12,15 +12,15 @@ const FAULTS = [
   ["a run is active with nothing left to send", `UPDATE runs SET status='active' WHERE id=${some}`],
   ["a comment was handled but its run is missing", `WITH r AS (DELETE FROM sends WHERE run_id=${some} RETURNING run_id) DELETE FROM runs WHERE id IN (SELECT run_id FROM r)`],
   ["we recorded a DM that Instagram never reported", "DELETE FROM events WHERE id=(SELECT id FROM events WHERE kind='echo' LIMIT 1)"],
-  ["Instagram reported a DM we have no record of", "INSERT INTO events (account_id,kind,platform_event_id,payload,occurred_at,received_at) VALUES (1,'echo','stranger','{}',0,0)"],
-  ["same count, one wrong message ID", "UPDATE sends SET platform_message_id='wrong' WHERE id=(SELECT id FROM sends WHERE kind='dm' LIMIT 1)"],
+  ["the owner typed a DM by hand (not a fault)", "INSERT INTO events (account_id,kind,platform_event_id,payload,occurred_at,received_at) VALUES (1,'echo','stranger','{}',0,0)"],
+  ["a DM was saved with the wrong message ID", "UPDATE sends SET platform_message_id='wrong' WHERE id=(SELECT id FROM sends WHERE kind='dm' LIMIT 1)"],
 ];
 // Known limits: these can't be seen from inside our own database.
 const BLIND = [["the webhook for a comment never arrived", "SELECT 1"]];
 for (const [what, sql] of FAULTS) {
   await db.query("BEGIN"); await db.query("SET LOCAL session_replication_role = replica"); await db.query(sql);
   const a = await audit(db); await db.query("ROLLBACK");
-  const caught = [a.receipts.length && `receipts (${a.receipts[0]})`, a.balance && "balance", !a.checksum && `checksum (${a.ours} vs ${a.theirs})`].filter(Boolean);
+  const caught = [a.receipts.length && `receipts (${a.receipts[0]})`, a.balance && "balance", a.left.length && `cross off (${a.left.map((s) => `${s.kind} of run ${s.run_id}`)})`].filter(Boolean);
   console.log(`${what.padEnd(50)} ${caught.join(", ") || "all clear"}`);
 }
 for (const [what] of BLIND) console.log(`${what.padEnd(50)} not visible: compare with Instagram's comments_count`);

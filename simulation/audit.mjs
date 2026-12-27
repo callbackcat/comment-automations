@@ -1,4 +1,5 @@
 // The self-check: three cheap queries that ask "did we send everything we owe?"
+import { FOREVER, UNREPORTED } from "./engine.mjs";
 
 // 1. Receipts. Each run is boiled down to a short code, one mark per message:
 //    D first DM, P public reply, R retry text, L link;  + sent, x rejected, ? unknown, - cancelled, . still open
@@ -27,15 +28,13 @@ SELECT coalesce(e.account_id, r.account_id) AS account_id, count(*) FILTER (WHER
   FULL JOIN runs r ON r.trigger_event_id = e.id
  GROUP BY 1 HAVING count(*) FILTER (WHERE (e.outcome = 'started') IS DISTINCT FROM (r.id IS NOT NULL)) > 0`;
 
-// 3. Checksum. The DMs we recorded as sent, against the ones Instagram reported back.
-//    Count plus sum of hashes: order doesn't matter, and it can be kept as a running total.
-export const CHECKSUM = `
-SELECT o.n AS ours, t.n AS theirs, o.n = t.n AND o.h = t.h AS match
-  FROM (SELECT count(*) AS n, coalesce(sum(hashtextextended(platform_message_id, 0)::numeric), 0) AS h FROM sends
-         WHERE platform_message_id IS NOT NULL AND kind <> 'comment_reply') o,
-       (SELECT count(*) AS n, coalesce(sum(hashtextextended(platform_event_id, 0)::numeric), 0) AS h FROM events WHERE kind = 'echo') t`;
+// 3. Cross off. The DMs we sent that Instagram never reported back, by ID.
+//    $1 is the current time: a DM gets 5 minutes before it counts. The sweeper looks these up first,
+//    so what stays here with a note is for a person to check.
+export const LEFT = `SELECT s.id, s.run_id, s.kind, s.platform_message_id AS mid, s.note FROM sends s WHERE (s.note IS NOT NULL OR s.send_after <= $1) AND ${UNREPORTED} ORDER BY s.id`;
 
-export async function audit(db) {
-  const receipts = (await db.query(RECEIPTS)).rows, balance = (await db.query(BALANCE)).rows, [sum] = (await db.query(CHECKSUM)).rows;
-  return { receipts: receipts.map((r) => `${r.status}: ${r.code}`), balance: balance.length, checksum: sum.match, ours: Number(sum.ours), theirs: Number(sum.theirs) };
+// By default as if those 5 minutes have passed for everything.
+export async function audit(db, now = FOREVER) {
+  const receipts = (await db.query(RECEIPTS)).rows, balance = (await db.query(BALANCE)).rows, left = (await db.query(LEFT, [now])).rows;
+  return { receipts: receipts.map((r) => `${r.status}: ${r.code}`), balance: balance.length, left };
 }

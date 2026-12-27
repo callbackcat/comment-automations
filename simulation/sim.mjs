@@ -2,7 +2,7 @@
 // The seed fixes who does what and which faults are drawn. Thread timing is real, so runs are not bit-for-bit repeatable.
 import pg from "pg";
 import { performance } from "node:perf_hooks";
-import { Engine, ingest, MIN, HOUR, TEXT } from "./engine.mjs";
+import { Engine, ingest, MIN, HOUR, TEXT, UNREPORTED } from "./engine.mjs";
 import { audit } from "./audit.mjs";
 
 const SPEED = 300; // simulated ms per real ms
@@ -24,7 +24,7 @@ DESIGNS.sideReply = { ...DESIGNS.revised, publicSide: true, publicExpiry: HOUR }
 // sideReply plus the two fixes its own test runs asked for.
 DESIGNS.final = { ...DESIGNS.sideReply, recheckStep: true, bindChecksStop: true };
 // final plus the fixes from Gemini's code review.
-DESIGNS.reviewed = { ...DESIGNS.final, echoWindow: true, stopCoversPublic: true, lastAttemptDecides: true, rotatePosts: true };
+DESIGNS.reviewed = { ...DESIGNS.final, echoWindow: true, stopCoversPublic: true, lastAttemptDecides: true, rotatePosts: true, crossOff: true, reportWait: 5 * MIN };
 const NONE = { late: 0, crash: 0, lost: 0, never: 0, echoLoss: 0, echoSlow: 0, dup: 0.1, rate: 0, reject: 0, lookupFail: 0, noId: 0, rewrite: false, publicBlock: 0, outage: 0, slow: 0 };
 export const FAULTS = {
   calm: NONE,
@@ -36,8 +36,12 @@ export const FAULTS = {
   rateLimits: { ...NONE, rate: 0.12 },
   missingIds: { ...NONE, noId: 0.5, lost: 0.05, crash: 0.03, never: 0.03 },
   tokenOutage: { ...NONE, outage: 35 * MIN },
+  // Instagram says "sent" and gives us an ID, but the DM never shows up anywhere. Some reports get lost too.
+  ghosts: { ...NONE, ghost: 0.1, echoLoss: 0.15, crash: 0.03, lookupFail: 0.3 },
+  // The owner also writes to people by hand, so Instagram reports DMs we never sent.
+  byHand: { ...NONE, byHand: 0.6, echoLoss: 0.1, lost: 0.1 },
   switching: { ...NONE, rate: 0.3, plans: ["switches", "switches", "stopRace", "fixes"] },
-  everything: { late: 0.03, crash: 0.08, lost: 0.08, never: 0.03, echoLoss: 0.15, echoSlow: 0.2, dup: 0.3, rate: 0.05, reject: 0.03, lookupFail: 0.3, noId: 0.15, rewrite: true, publicBlock: 10 * MIN, outage: 8 * MIN, slow: 0.02 },
+  everything: { late: 0.03, crash: 0.08, lost: 0.08, never: 0.03, echoLoss: 0.15, echoSlow: 0.2, dup: 0.3, rate: 0.05, reject: 0.03, lookupFail: 0.3, noId: 0.15, rewrite: true, publicBlock: 10 * MIN, outage: 8 * MIN, slow: 0.02, byHand: 0.2 },
 };
 
 export async function simulate({ url, seed, cfg, fault, people = 25 }) {
@@ -103,9 +107,14 @@ export async function simulate({ url, seed, cfg, fault, people = 25 }) {
   };
 
   /* ---- fake Instagram ---- */
+  const typed = [], ghosts = new Set(), ghostRuns = new Set();
   const outbox = [], publicReplies = [], usedComments = new Set(), firstCalls = [], lookupTimes = [];
   const outageAt = start + between(MIN, 10 * MIN), blockAt = start + between(0, 2 * MIN);
   const inWindow = (t, from, len) => len && t >= from && t < from + len;
+  if (f.byHand) for (const u of users.values()) if (R() < f.byHand) later(between(MIN, 40 * MIN), () => {
+    const m = { mid: "hand" + ++seq, user: u, text: "Hey, it's me, the owner. Anything I can help with?", at: now() };
+    typed.push(m); webhook({ account: 1, kind: "echo", id: m.mid, user: u.id, payload: { mid: m.mid, text: m.text }, at: m.at }, between(100, 8000));
+  });
   const deliver = (u, s) => {
     const m = { mid: "mid" + ++seq, user: u, text: f.rewrite ? s.body.replace(/https:\S+/, (l) => `https://l.instagram.com/?u=${encodeURIComponent(l)}`) : s.body, at: now(), send: s };
     outbox.push(m);
@@ -129,18 +138,20 @@ export async function simulate({ url, seed, cfg, fault, people = 25 }) {
       if (t > com.at + cfg.firstWindow) return { result: "rejected", note: "window" };
       usedComments.add(s.comment_id);
     } else if (t > u.lastInbound + cfg.replyWindow) return { result: "rejected", note: "window" };
+    if (f.ghost && R() < f.ghost) { const mid = "ghost" + ++seq; ghosts.add(mid); ghostRuns.add(s.run_id); return { result: "sent", mid, recipient: u.id }; }
     const m = deliver(u, s);
     if (R() < 0.3) await real(between(500, 6000) / SPEED); // the echo can beat the response
     return R() < f.lost ? { result: "unknown" } : { result: "sent", mid: m.mid, recipient: u.id };
   }
-  async function lookup(user) {
+  // By person: the messages in the conversation. By ID: that one message, even if we don't know the person.
+  async function lookup({ user, mid }) {
     const t = now(); stats.lookups++;
     while (lookupTimes.length && lookupTimes[0] <= t - 1000) lookupTimes.shift();
     if (lookupTimes.length >= 2) { stats.lookup429++; throw new Error("429"); }
     lookupTimes.push(t);
     await real(between(200, 1500) / SPEED);
     if (R() < f.lookupFail) throw new Error("lookup failed");
-    return outbox.filter((m) => m.user.id === user && m.at <= now() - 3000); // slightly stale, like a real read
+    return [...outbox, ...typed].filter((m) => (mid ? m.mid === mid : m.user.id === user) && m.at <= now() - 3000); // slightly stale, like a real read
   }
   if (f.outage) later(outageAt + f.outage - start, () => db.query("UPDATE account_limits SET paused_until=0, paused_reason=NULL WHERE paused_reason='auth'"));
 
@@ -169,11 +180,18 @@ export async function simulate({ url, seed, cfg, fault, people = 25 }) {
     if (res.result !== "unknown") await E.record(c, s, 1, res);
     return true;
   };
+  const crossOff = async (c) => {
+    const s = await E.nextUnreported(c); if (!s) return false; maybeCrash(f.crash / 4);
+    let seen; try { seen = await lookup({ mid: s.platform_message_id }); } catch { return true; }
+    stats.crossOff = (stats.crossOff ?? 0) + 1;
+    await E.followUp(c, s, seen.length > 0);
+    return true;
+  };
   const sweeper = async (c) => {
     await E.sweepDeadlines(c); await E.sweepExpired(c);
-    const s = await E.nextUncertain(c); if (!s) return false; maybeCrash(f.crash / 4);
+    const s = await E.nextUncertain(c); if (!s) return crossOff(c); maybeCrash(f.crash / 4);
     if (!s.user || s.kind === "comment_reply") { await E.resolve(c, s, null); return true; }
-    let seen; try { seen = await lookup(s.user); } catch { return true; }
+    let seen; try { seen = await lookup({ user: s.user }); } catch { return true; }
     const known = new Set((await c.query("SELECT platform_message_id FROM sends WHERE platform_message_id = ANY($1)", [seen.map((m) => m.mid)])).rows.map((r) => r.platform_message_id));
     const hit = seen.find((m) => m.at >= Number(s.started_at) && (!cfg.echoWindow || m.at <= Number(s.started_at) + cfg.echoWait) && !known.has(m.mid) && E.same(s.body, m.text));
     await E.resolve(c, s, hit?.mid ?? null);
@@ -186,7 +204,8 @@ export async function simulate({ url, seed, cfg, fault, people = 25 }) {
   while (quiet < 3) {
     await real(60);
     const { rows: [q] } = await db.query(`SELECT (SELECT count(*) FROM runs WHERE status IN ('active','waiting')) + (SELECT count(*) FROM events WHERE processed_at IS NULL)
-      + (SELECT count(*) FROM sends WHERE status IN ('queued','sending') OR (status='unknown' AND note IS NULL)) AS n`);
+      + (SELECT count(*) FROM sends WHERE status IN ('queued','sending') OR (status='unknown' AND note IS NULL))
+      ${cfg.crossOff ? `+ (SELECT count(*) FROM sends s WHERE s.note IS NULL AND ${UNREPORTED})` : ""} AS n`);
     quiet = Number(q.n) === 0 && timers === 0 ? quiet + 1 : 0;
     if (now() - start > LIMIT) {
       const { rows } = await db.query(`SELECT r.id, r.status, r.step_index, (SELECT json_agg(json_build_object('k',kind,'s',status,'n',note)) FROM sends WHERE run_id=r.id) AS sends FROM runs r WHERE status IN ('active','waiting') LIMIT 3`);
@@ -230,8 +249,8 @@ export async function simulate({ url, seed, cfg, fault, people = 25 }) {
     if (nLink > 2) flag("link sent more than twice", r.id);
     if (nAsk > 1) flag("first DM sent twice", r.id);
     if ((pubs.get(r.id) ?? 0) > 1) flag("public reply posted twice", r.id);
-    if (pubs.get(r.id) && !nAsk) flag("public reply without a DM", r.id);
-    if (r.status === "completed" && !nLink) flag("completed but the link never arrived", r.id);
+    if (pubs.get(r.id) && !nAsk && !ghostRuns.has(r.id)) flag("public reply without a DM", r.id);
+    if (r.status === "completed" && !nLink && !ghostRuns.has(r.id)) flag("completed but the link never arrived", r.id);
     if (r.status === "unanswered" && r.finish_reason === "deadline" && r.platform_user_id) {
       const u = users.get(r.platform_user_id), ask = outbox.find((m) => m.send.run_id === r.id);
       const next = u.asks.find((a) => ask && a.at > ask.at)?.at ?? Infinity;
@@ -258,6 +277,13 @@ export async function simulate({ url, seed, cfg, fault, people = 25 }) {
     const k = mine.some((r) => !r.contact_id) ? "ID never learned" : last.finish_reason ?? last.status; why[k] = (why[k] ?? 0) + 1;
   }
   const report = await audit(db);
+  if (cfg.crossOff) { // The list must hold exactly the DMs that never arrived, no more and no fewer.
+    const left = new Set(report.left.map((s) => s.mid));
+    for (const mid of ghosts) if (mids.has(mid)) { stats.ghosts = (stats.ghosts ?? 0) + 1; if (!left.has(mid)) flag("a DM never arrived and the list missed it", mid); }
+    for (const mid of left) if (!ghosts.has(mid)) flag("false alarm: the DM did arrive", mid);
+    if (report.left.some((s) => !s.note)) flag("left on the list but nobody looked it up", "");
+  }
+  stats.byHand = typed.length;
   const outcome = Object.fromEntries((await db.query("SELECT status||coalesce(': '||finish_reason,'') AS k, count(*)::int AS n FROM runs GROUP BY 1")).rows.map((r) => [r.k, r.n]));
   await Promise.all(clients.map((c) => c.end().catch(() => {})));
   return {

@@ -3,9 +3,9 @@
 // Then everyone answers at once. Instagram is a 200 ms sleep, so the 750-an-hour limit is switched off here.
 import pg from "pg";
 import { performance } from "node:perf_hooks";
-import { Engine, SCHEMA, ingest, HOUR } from "./engine.mjs";
+import { Engine, SCHEMA, ingest, HOUR, FOREVER } from "./engine.mjs";
 import { DESIGNS } from "./sim.mjs";
-import { audit, RECEIPTS, BALANCE, CHECKSUM } from "./audit.mjs";
+import { audit, RECEIPTS, BALANCE, LEFT } from "./audit.mjs";
 
 const HOST = process.env.SIM_PG ?? "postgres://postgres@127.0.0.1:55439", VIRAL = 10_000, OTHERS = 200, EACH = 10;
 const admin = new pg.Client({ connectionString: `${HOST}/postgres` }); await admin.connect();
@@ -61,7 +61,7 @@ await Promise.all(Array.from({ length: 60 }, async (_, w) => {
 report("sender: links (60 senders, 200 ms)", sent, performance.now() - t, lat);
 await db.query("INSERT INTO events (account_id,kind,platform_event_id,platform_user_id,payload,occurred_at,received_at,processed_at,outcome) SELECT s.account_id,'echo',s.platform_message_id,k.platform_user_id,'{}',$1,$1,$1,'known' FROM sends s JOIN runs r ON r.id=s.run_id JOIN contacts k ON k.id=r.contact_id WHERE s.kind='dm' AND s.status='sent'", [now()]);
 await db.query("ANALYZE");
-for (const [name, q] of [["receipts", RECEIPTS], ["balance", BALANCE], ["checksum", CHECKSUM]]) { const s = performance.now(); const { rows } = await db.query(q); console.log(`self-check: ${name.padEnd(9)} ${(performance.now() - s).toFixed(0).padStart(5)} ms   ${name === "checksum" ? JSON.stringify(rows[0]) : rows.length + " problems"}`); }
+for (const [name, q] of [["receipts", RECEIPTS], ["balance", BALANCE], ["cross off", LEFT]]) { const s = performance.now(); const { rows } = await db.query(q, q === LEFT ? [FOREVER] : []); console.log(`self-check: ${name.padEnd(9)} ${(performance.now() - s).toFixed(0).padStart(5)} ms   ${rows.length} problems`); }
 const { rows: [n] } = await db.query("SELECT (SELECT count(*) FROM runs) runs, (SELECT count(*) FROM sends) sends, (SELECT count(*) FROM events) events, (SELECT count(*) FROM runs WHERE status='completed') completed");
 console.log(JSON.stringify(n));
 await Promise.all(conns.map((c) => c.end()));

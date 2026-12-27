@@ -306,6 +306,35 @@ function typos() {
   return { frame: () => restyle(f, PAL, { look: "dots", lift: false }) };
 }
 
+/* 7. Self check -------------------------------------------------------------- */
+function selfCheck() {
+  const g = new Chart(112, 34);
+  g.label(0, 0, "CROSS OFF EVERY DM WHEN INSTAGRAM REPORTS IT", ORANGE);
+  g.node(0, 2, 26, 7, "Instagram reports", ["", ["DM to Ana", INK], ["DM to Ben", INK], ["nothing for Cleo", DIM]], VIOLET);
+  g.node(35, 2, 34, 7, "Our list of sent DMs", [], BLUE);
+  [["DM to Ana", 1], ["DM to Ben", 1], ["DM to Cleo", 0]].forEach(([who, ok], i) => {
+    g.text(37, 5 + i, ok ? "✓" : "?", ok ? GREEN : ORANGE); g.text(40, 5 + i, who, ok ? DIM : BRIGHT); g.text(54, 5 + i, ok ? "crossed off" : "still open", ok ? GREEN : ORANGE);
+    if (ok) g.path([[27, 5 + i], [33, 5 + i]], { co: VIOLET });
+  });
+  g.path([[70, 7], [76, 7]], { co: ORANGE });
+  g.node(78, 2, 34, 7, "Left after 5 minutes", ["", "", "", ["DM to Cleo", ORANGE]], ORANGE);
+  g.path([[95, 9], [95, 10]], { co: ORANGE });
+  g.node(78, 11, 34, 8, "Ask Instagram for it", ["", "One message by its ID,", "not thousands to compare."], BLUE);
+  g.path([[77, 12], [70, 12]], { co: GREEN }); g.path([[77, 17], [70, 17]], { co: RED });
+  g.node(35, 11, 34, 4, "It's there", [["Lost report. Cross it off.", GREEN]], GREEN);
+  g.node(35, 15, 34, 4, "It isn't", [["A person checks. No resend.", RED]], RED);
+
+  g.hline(0, 111, 21, "─", RULE);
+  g.label(0, 23, "A REPORT THAT ISN'T ON THE LIST", ORANGE);
+  g.node(0, 25, 26, 8, "Instagram reports", ["", ["DM to Dan", INK]], VIOLET);
+  g.path([[27, 28], [33, 28]], { co: VIOLET });
+  g.node(35, 25, 34, 8, "Were we sending one like it?", ["", "Same person, time and text,", "but we never got its ID."], BLUE);
+  g.path([[70, 26], [76, 26]], { co: GREEN }); g.path([[70, 31], [76, 31]], { co: DIM });
+  g.node(78, 25, 34, 4, "Yes", [["We crashed. Mark it sent.", GREEN]], GREEN);
+  g.node(78, 29, 34, 4, "No", ["Probably typed by hand."], DIM);
+  return g;
+}
+
 /* output -------------------------------------------------------------------- */
 const CHARTS = [
   ["1-components", "Components", components],
@@ -314,6 +343,7 @@ const CHARTS = [
   ["4-pricing-sequence", "Sequence: the \"pricing\" example", happyPath],
   ["5-failure-sequences", "Sequence: the two hardest failures", failures],
   ["6-typos", "Fun stuff: typos and missed words", typos],
+  ["7-self-check", "Did we send everything?", selfCheck],
 ];
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 function html(frame) {
@@ -338,7 +368,7 @@ const IMAGES = path.join(HERE, "images"), TMP = fs.mkdtempSync(path.join(os.tmpd
 fs.mkdirSync(IMAGES, { recursive: true });
 const CELL_W = 8, CELL_H = 16, PAD = 24;
 function image(file, frame) {
-  const rows = html(frame).replace(/^(\s*\n)+/, "").trimEnd().replace(/[✗✘]/g, "<b>$&</b>").split("\n");
+  const rows = html(frame).replace(/^(\s*\n)+/, "").trimEnd().replace(/[✗✘✓]/g, "<b>$&</b>").split("\n");
   const cols = Math.max(...frame.text.split("\n").map((l) => [...l.trimEnd()].length));
   const w = cols * CELL_W + 2 * PAD, h = rows.length * CELL_H + 2 * PAD;
   for (const [name, t] of Object.entries(THEMES)) {

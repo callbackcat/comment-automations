@@ -1,6 +1,6 @@
 # Comment automations, backend design
 
-> **How this was made.** The general idea and the thinking are mine, done with pen and paper. Then I had AI agents (Claude and Gemini) work in parallel. They worked out and challenged the details, built and ran the simulation, and helped write this text, which made the whole thing much faster. The final calls are mine.
+> **How this was made.** The general idea is mine, worked out with pen and paper. Then I had Claude and Gemini work on the details in parallel, which made the whole thing much faster. The final calls are mine. Who did what is at the end, in AI Usage Disclosure.
 >
 > I put real time and effort into this, so please take the time to read it from top to bottom. It's about a 10 minute read with the charts.
 
@@ -128,21 +128,36 @@ First DMs go out at most once every 5 seconds per account, and posts take turns.
 
 ## Did we send everything?
 
-Three cheap queries check this.
+At the beginning I was thinking of a checksum. Count everything we sent, hash the message IDs, and compare that with what Instagram reports back. It's cheap, and it even notices when the count is right but one message is wrong. But then, say it doesn't match. Well, now what? It tells me something is off, but not which message.
+
+So I thought, why not keep a list and cross things off? It works like this. When a DM goes out, we save its ID, and Instagram reports the same ID back to us. If the two match, it's crossed off. Whatever is still open after 5 minutes gets checked, and we know exactly which DM it is.
+
+<!-- chart:7-self-check -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture/diagrams/images/7-self-check-dark.png">
+  <img src="architecture/diagrams/images/7-self-check-light.png" alt="Illustration of the cross off list. Instagram reports the DMs to Ana and Ben, so they are crossed off. The DM to Cleo is still open after 5 minutes, so we ask Instagram for that one message. If it is there, we cross it off. If not, a person checks and nothing is sent again. Below, a reported DM that is not on the list is either one we sent before a crash or one the owner typed by hand.">
+</picture>
+
+Usually only the report got lost, so we ask Instagram for that one message and cross it off. If Instagram doesn't have it, a person checks. We don't send it again on our own, because Instagram did tell us it went out.
+
+The nice part is that it needs no new table. Both lists are already in Postgres, since we save those reports anyway, so it's one query. In my test Postgres built a temporary hash table for it by itself, and went through 24,000 DMs in about 20 ms.
+
+The list can't see a message we forgot to queue, though. So two more small queries cover that.
 
 1. Every run gets a short code. `D+ P+ L+` means the DM, public reply and link all went out. If the code doesn't fit the run's status, something is wrong.
 2. Every comment marked as started has one run, and every run has one comment.
-3. The number and summed hash of our message IDs should match what Instagram reported back. If they don't, it's a reason to look, since a report can get lost too.
 
 A comment we never received won't show up here. For that I'd compare Instagram's comment count.
 
 ## Testing
 
-The core ran against a real Postgres with nine workers and a fake Instagram that drops responses, rewrites links and blocks accounts. The last run had 660 random scenarios, about 20,000 runs and 3,300 crashes. No deadlocks, nothing stuck, no first DM sent twice.
+The core ran against a real Postgres with nine workers and a fake Instagram that drops responses, rewrites links and blocks accounts. The last run had 663 random scenarios, about 20,600 runs and 3,400 crashes. No deadlocks, nothing stuck, no first DM sent twice.
+
+In that run 327 DMs disappeared on purpose, right after the fake Instagram said they went out. Exactly those 327 stayed on the list. I also tried the old checksum on the same kind of data, and it raised an alarm every time a report got lost or the owner typed a DM by hand. The list didn't.
 
 Earlier versions did break, which was the point. When Instagram blocked only the public replies, we paused the whole account and the typical first DM waited 49 minutes. So now a blocked public reply only delays itself, and that wait is about a minute.
 
-One check still failed once. If a comment comes without the person's ID and we also lose the response to our DM, that DM can end up linked to the wrong run. It should be rare, so I left it.
+One rare problem is still there. If a comment comes without the person's ID and we also lose the response to our DM, that DM can end up linked to the wrong run. It's rare and didn't show up in the last run, so I left it.
 
 Instagram was simulated from its docs, and I didn't test a crash of Postgres itself.
 
@@ -180,3 +195,13 @@ This was only tested on an English word list and isn't part of the simulation.
 Replacing a waiting run is a product decision, so I'd check it with real users.
 
 The first DM limit is supposedly one per comment, but Meta's docs could also mean one per person. If it's per person, Instagram would refuse a first DM to someone we already messaged that way, and that run would just fail. So I'd test it before launch.
+
+## AI Usage Disclosure
+
+I worked out the general idea myself with pen and paper before using any AI. Checking that every message really went out was my idea, and so were using a checksum for it, handling typos in keywords and running simulations against the design. I also made the final decisions, such as sending the DM before the public reply and replacing the checksum with the list.
+
+I used Claude to research Instagram's limits, work out the detailed architecture and data model together with Gemini, write and run the simulation, and draw the charts. Claude also wrote this text from my direction and feedback. When I suggested a hash table to find the exact missing message, Claude turned that into the list and tested it.
+
+I used Gemini to work on the architecture with Claude, challenge its choices, and review the design, the list and this text.
+
+I used Grok for an additional opinion on the design.
